@@ -1,8 +1,9 @@
 /**
  * The message box of the New Task page and of sessions: `@` file and folder references
  * (project index search) shown as chips, `/` agent commands, `>` quotes as blocks, ↑ / ↓
- * history, pasted or dropped images, files dropped from outside the project as attachments,
- * pasted project paths as references, Shift+Tab to cycle the agent's mode. Its draft lives
+ * history, pasted or dropped images, files dropped or copied from outside the project as
+ * attachments, pasted project paths and copied files as references, Shift+Tab to cycle the
+ * agent's mode. Its draft lives
  * in the store under `id`; the text there is what's sent (see `composerEditor`).
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -23,6 +24,7 @@ import { isRemoteWindow } from "@/platform/remote";
 import { registerKeyClaim } from "@/platform/keymap";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { copySourceOf } from "@/platform/clipboardSource";
+import { hasClipboardFiles, readClipboardFiles } from "@/platform/clipboard";
 import {
   getAgentContextSources,
   notifications,
@@ -879,6 +881,17 @@ export function Composer(props: ComposerProps) {
       return true;
     }
     const plain = data.getData("text/plain");
+    // Files copied in the Project view or a file manager: the clipboard's text flavor is only
+    // their names, the paths are in its file list. Reference them as a drop does.
+    if (isTauri() && !isRemoteWindow() && hasClipboardFiles(data)) {
+      e.preventDefault();
+      void readClipboardFiles(data).then((paths) => {
+        if (paths.length) addPaths(paths, true);
+        else if (plain && view.dom.isConnected)
+          view.dispatch(view.state.replaceSelection(plain), { userEvent: "input.paste" });
+      });
+      return true;
+    }
     if (plain && pasteCopied(plain, view)) {
       e.preventDefault();
       return true;

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { copySourceOf, noteCopySource } from "@/platform/clipboardSource";
 import { EditorView } from "@codemirror/view";
 import { trackEditorCopies } from "./references";
@@ -15,7 +15,12 @@ const pathCompletions = vi.fn();
 const fsProbe = vi.fn();
 const fsEntryKind = vi.fn();
 const findSymbols = vi.fn();
+const clipboardFileList = vi.fn();
 const agentPrompt = vi.fn((..._args: unknown[]) => Promise.resolve({ status: "ok", data: null }));
+
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({ onDragDropEvent: () => Promise.resolve(() => {}) }),
+}));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -29,12 +34,14 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       pathCompletions: (base: string, typed: string) => pathCompletions(base, typed),
       fsProbe: (path: string) => fsProbe(path),
       fsEntryKind: (path: string) => fsEntryKind(path),
+      clipboardFileList: () => clipboardFileList(),
       findSymbols: (query: string, filter: string, limit: number) => findSymbols(query, filter, limit),
       agentPrompt: (...args: unknown[]) => agentPrompt(...args),
     },
   };
 });
 
+import { isTauri } from "@/platform/ipc";
 import { Composer } from "./Composer";
 import { provideNotificationService, registerAgentContextSource } from "@/workbench/contributions";
 import { useEditorRegistry, type TextEditorHandle } from "@/editor/api";
@@ -62,6 +69,8 @@ function renderComposer(root = "/p") {
 
 beforeEach(() => {
   updateComposer(ID, emptyDraft());
+  vi.mocked(isTauri).mockReturnValue(false);
+  clipboardFileList.mockReset().mockResolvedValue({ status: "ok", data: [] });
   const match = (path: string, relPath: string, score: number) => ({
     path,
     relPath,
@@ -186,6 +195,60 @@ describe("Composer dropped paths", () => {
       expect(textOf(box)).toBe("@front/src/App.vue ");
       expect(toPrompt(composerDraft(ID)).files).toEqual(["/front/src/App.vue"]);
     });
+  });
+});
+
+describe("Composer pasted files", () => {
+  const copyPaste = (box: HTMLElement, names: string) =>
+    fireEvent.paste(box, {
+      clipboardData: {
+        types: ["Files", "text/plain"],
+        files: [],
+        getData: (type: string) => (type === "text/plain" ? names : ""),
+      },
+    });
+
+  it("references files copied in the Project view, whose text is only their names", async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    clipboardFileList.mockResolvedValue({ status: "ok", data: ["/p/src/a.ts", "/p/src/b.ts"] });
+    const box = renderComposer();
+    copyPaste(box, "a.ts\r\nb.ts");
+    await waitFor(() => expect(composerDraft(ID).files).toHaveLength(2));
+    expect(textOf(box)).toBe("@src/a.ts @src/b.ts ");
+    expect(toPrompt(composerDraft(ID)).files).toEqual(["/p/src/a.ts", "/p/src/b.ts"]);
+  });
+
+  it("attaches copied files from outside the project, as a drop does", async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    clipboardFileList.mockResolvedValue({ status: "ok", data: ["/Users/me/notes.txt"] });
+    const box = renderComposer();
+    copyPaste(box, "notes.txt");
+    await waitFor(() =>
+      expect(composerDraft(ID).files).toEqual([{ path: "/Users/me/notes.txt", rel: "notes.txt", attached: true }]),
+    );
+    expect(textOf(box)).toBe("");
+  });
+
+  it("pastes the names as text when the file list cannot be read", async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    clipboardFileList.mockResolvedValue({ status: "error", error: { kind: "internal", message: "busy" } });
+    const box = renderComposer();
+    copyPaste(box, "a.ts");
+    await waitFor(() => expect(textOf(box)).toBe("a.ts"));
+  });
+
+  it("leaves text and image pastes alone", async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    const box = renderComposer();
+    fireEvent.paste(box, { clipboardData: { types: ["text/plain"], files: [], getData: () => "plain" } });
+    fireEvent.paste(box, {
+      clipboardData: {
+        types: ["Files", "text/plain"],
+        files: [new File(["image"], "shot.png", { type: "image/png" })],
+        getData: () => "shot.png",
+      },
+    });
+    expect(clipboardFileList).not.toHaveBeenCalled();
   });
 });
 

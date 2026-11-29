@@ -44,6 +44,20 @@ export async function readClipboardPng(): Promise<string | null> {
 type FormatFiles = (paths: string[]) => string;
 const rawPaths: FormatFiles = (paths) => paths.join("\n");
 
+/**
+ * The absolute paths on the clipboard's file list, as a copy of files in a file manager or in
+ * the IDE's Project view writes them. Empty outside the desktop app, when the clipboard holds
+ * no files, or when the backend cannot read the list.
+ */
+export async function readClipboardFiles(transfer?: DataTransfer | null): Promise<string[]> {
+  if (!isTauri() || (transfer && !hasClipboardFiles(transfer))) return [];
+  try {
+    return await call(commands.clipboardFileList());
+  } catch {
+    return [];
+  }
+}
+
 /** WebKit exposes native file URLs as Files, hiding the pasteboard's text flavor. */
 export async function readClipboardText(
   transfer?: DataTransfer | null,
@@ -62,7 +76,8 @@ export async function readClipboardText(
   return formatFiles(paths);
 }
 
-function hasClipboardFiles(transfer: DataTransfer): boolean {
+/** Whether the clipboard holds files: a copy from a file manager, or from the Project view. */
+export function hasClipboardFiles(transfer: DataTransfer): boolean {
   return !!transfer.files.length || Array.from(transfer.types).includes("Files");
 }
 
