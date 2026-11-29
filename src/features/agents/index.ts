@@ -22,10 +22,12 @@ import {
   registerMenuSlotItem,
   registerOverlay,
   registerStatusItem,
+  registerTitleItem,
   registerToolWindow,
   toolWindowService,
 } from "@/workbench/contributions";
 import { AgentsStatus } from "./AgentsStatus";
+import { NewSessionButton } from "./NewSessionButton";
 import { activateSettingsPages } from "./settingsPages";
 import {
   CHANGES_KIND,
@@ -216,6 +218,14 @@ export function activate(): () => void {
       when: "projectOpen && vcsAvailable && commitAgentButton",
     }),
     registerStatusItem({ id: "agents.status", align: "right", priority: 3, title: "Agents", component: AgentsStatus }),
+    // In the main toolbar's right group, before the search entry.
+    registerTitleItem({
+      id: "agents.newSession",
+      title: "New Session",
+      align: "right",
+      priority: 10,
+      component: NewSessionButton,
+    }),
     registerMenuGroup({
       id: "agents.send",
       menus: ["editor", "projectView"],
