@@ -87,7 +87,6 @@ pub fn export_bindings(builder: &tauri_specta::Builder<tauri::Wry>) {
     }
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     ide_workspace::process::mark_start();
     #[cfg(windows)]
