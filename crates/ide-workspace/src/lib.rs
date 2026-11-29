@@ -10,6 +10,7 @@ pub mod file_moves;
 pub mod file_ops;
 pub mod file_refs;
 pub mod history;
+pub(crate) mod idea_maven;
 pub mod memory;
 pub mod process;
 pub mod project_discovery;

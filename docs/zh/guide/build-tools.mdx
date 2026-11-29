@@ -75,6 +75,8 @@ Maven 和 Gradle 使用设置里配置的 wrapper 或本地安装（见下文）
 | **线程数**                           | 作为 `-T` 传入（如 `4` 或 `2C`）                                                                                                                            |
 | **使用 Maven Daemon (mvnd)**         | 构建、同步和运行配置都通过 `mvnd` 执行；找不到 mvnd 或 JDK 低于 17 时退回 `mvn`                                                                             |
 
+打开项目后，这些是项目级设置，保存在项目的 `.idea` 文件里，IntelliJ IDEA 也会读写同一份：Maven 主路径、`settings.xml`、本地仓库、线程数、快照与源码下载选项以及被忽略的 POM 走 `misc.xml` 和 `workspace.xml`。IDEA 没有对应位置的选项（JRE、toolchains、激活的 profiles、Maven Daemon、委托构建、链接的项目、由谁运行测试）保存在 `.idea/openidea-maven.toml`，IDEA 会忽略这个文件。**全局** 作用域仍写入 IDE 的 `settings.toml`。OpenIDEA 在打开项目时以及应用设置后读取这些 `.idea` 文件，在 IDEA 里改完后请重新打开项目。由于 `workspace.xml` 是 IDEA 的每用户状态文件，尽量不要在两个 IDE 里同时修改 Maven 设置。
+
 ## Gradle
 
 项目中有 Gradle 构建文件时，右侧会出现 **Gradle** 工具窗口。首次打开项目时，OpenIDEA 会在后台用 Gradle 读取任务列表。

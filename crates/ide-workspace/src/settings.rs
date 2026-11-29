@@ -1,4 +1,5 @@
-use ide_core::settings::Settings;
+use crate::idea_maven;
+use ide_core::settings::{MavenSettings, Settings};
 use ide_core::{IdeError, IdeResult, project_dir};
 use parking_lot::RwLock;
 use serde_json::Value as Json;
@@ -42,8 +43,8 @@ pub fn initialize_global_locale(config_dir: &Path, system_language: impl FnOnce(
     }
 }
 
-/// Layered settings: defaults → `<app-config>/settings.toml` → `<project>/.openidea/settings.toml`.
-/// Writes go through `toml_edit` so user comments survive.
+/// Layered settings: defaults → `<app-config>/settings.toml` → `<project>/.openidea/settings.toml`,
+/// then IDEA's `.idea` Maven settings. Writes go through `toml_edit` so user comments survive.
 ///
 /// TOML keys use the camelCase names of the serde [`Settings`] struct, e.g.
 /// `[editor]` / `fontSize = 14`. A layer that fails to parse or holds values of
@@ -53,6 +54,8 @@ const PROJECT_FILE: &str = "settings.toml";
 pub struct SettingsStore {
     global_file: PathBuf,
     project_file: Option<PathBuf>,
+    /// The folder `.idea` belongs to, for IntelliJ IDEA's Maven settings.
+    project_root: Option<PathBuf>,
     effective: RwLock<Settings>,
 }
 
@@ -146,7 +149,7 @@ fn deep_merge(base: &mut Json, layer: Json) {
     }
 }
 
-fn parse_layer(text: &str) -> Result<Json, String> {
+pub(crate) fn parse_layer(text: &str) -> Result<Json, String> {
     let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
     serde_json::to_value(table).map_err(|e| e.to_string())
 }
@@ -226,7 +229,50 @@ fn try_merge(merged: &mut Json, layer: Json) -> Result<(), String> {
     Ok(())
 }
 
-fn json_to_toml(value: &Json) -> IdeResult<toml_edit::Value> {
+/// Whether `key` addresses the project's Maven settings, which live in `.idea`.
+fn is_maven_key(key: &str) -> bool {
+    key.strip_prefix(idea_maven::PREFIX).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// The Maven settings' field names, as the settings layer spells them.
+fn maven_field_names() -> Vec<String> {
+    serde_json::to_value(MavenSettings::default())
+        .ok()
+        .and_then(|value| value.as_object().map(|map| map.keys().cloned().collect()))
+        .unwrap_or_default()
+}
+
+/// Splits a Maven settings key into the fields it sets (`None` removes a field);
+/// the parent key takes an object, and `null` clears every field.
+fn maven_fields(key: &str, value: &Json) -> IdeResult<Vec<(String, Option<Json>)>> {
+    let names = maven_field_names();
+    let rest = key.strip_prefix(idea_maven::PREFIX).expect("Maven key");
+    if rest.is_empty() {
+        if value.is_null() {
+            return Ok(names.into_iter().map(|name| (name, None)).collect());
+        }
+        let Some(map) = value.as_object() else {
+            return Err(IdeError::invalid("expected an object of Maven settings"));
+        };
+        let mut fields = Vec::with_capacity(map.len());
+        for (field, value) in map {
+            if !names.iter().any(|name| name == field) {
+                return Err(IdeError::invalid(format!("unknown setting {key}.{field}")));
+            }
+            fields.push((field.clone(), (!value.is_null()).then(|| value.clone())));
+        }
+        return Ok(fields);
+    }
+    let Some(field) = rest.strip_prefix('.').filter(|field| !field.contains('.')) else {
+        return Err(IdeError::invalid(format!("unknown setting {key:?}")));
+    };
+    if !names.iter().any(|name| name == field) {
+        return Err(IdeError::invalid(format!("unknown setting {key:?}")));
+    }
+    Ok(vec![(field.to_owned(), (!value.is_null()).then(|| value.clone()))])
+}
+
+pub(crate) fn json_to_toml(value: &Json) -> IdeResult<toml_edit::Value> {
     Ok(match value {
         Json::Null => return Err(IdeError::invalid("null is not allowed inside a settings value")),
         Json::Bool(b) => (*b).into(),
@@ -256,7 +302,12 @@ fn json_to_toml(value: &Json) -> IdeResult<toml_edit::Value> {
 /// Sets (or removes, for `None`) a dotted key in a TOML document. A new
 /// `map_entry` object becomes a `[languageServers.ruff]` table rather than an
 /// inline table under an explicit `[languageServers]` header.
-fn set_in_document(doc: &mut DocumentMut, segments: &[&str], value: Option<toml_edit::Value>, map_entry: bool) {
+pub(crate) fn set_in_document(
+    doc: &mut DocumentMut,
+    segments: &[&str],
+    value: Option<toml_edit::Value>,
+    map_entry: bool,
+) {
     let (last, parents) = segments.split_last().expect("non-empty key");
     let mut table: &mut dyn TableLike = doc.as_table_mut();
     let mut in_inline = false;
@@ -302,6 +353,7 @@ impl SettingsStore {
         let store = Self {
             global_file: config_dir.join(PROJECT_FILE),
             project_file: project_root.map(|r| project_dir::path(r, PROJECT_FILE)),
+            project_root: project_root.map(Path::to_path_buf),
             effective: RwLock::new(Settings::default()),
         };
         store.reload();
@@ -344,6 +396,14 @@ impl SettingsStore {
             if let Err(e) = try_merge(&mut merged, layer) {
                 tracing::warn!("{} has invalid settings, ignoring it: {e}", file.display());
             }
+        }
+        // IntelliJ IDEA's `.idea` files are this project's Maven layer, above
+        // `.openidea/settings.toml`, so both IDEs share one Maven configuration.
+        if let Some(root) = &self.project_root
+            && let Some(layer) = idea_maven::layer(root)
+            && let Err(e) = try_merge(&mut merged, layer)
+        {
+            tracing::warn!("{} has invalid Maven settings, ignoring them: {e}", root.join(".idea").display());
         }
         let mut settings: Settings = serde_json::from_value(merged).unwrap_or_default();
         if let Some(root) = self.project_file.as_deref().and_then(Path::parent).and_then(Path::parent)
@@ -391,6 +451,9 @@ impl SettingsStore {
             && let Some(setting) = user_only_setting(key, &value)
         {
             return Err(IdeError::invalid(format!("{setting} belongs to user settings")));
+        }
+        if scope == SettingsScope::Project && is_maven_key(key) {
+            return self.set_idea_maven(key, value);
         }
         let file = self.file(scope).ok_or_else(|| IdeError::invalid("no project is open"))?.to_path_buf();
         let segments: Vec<&str> = key.split('.').collect();
@@ -445,6 +508,43 @@ impl SettingsStore {
         }
         ide_vfs::write_atomic(&file, new_text.as_bytes())?;
         Ok(self.reload())
+    }
+
+    /// A Maven setting in a project goes to the project's `.idea` files, which
+    /// IntelliJ IDEA reads and writes too; any value the project's own
+    /// `.openidea/settings.toml` still has for it is removed so it cannot come back
+    /// when the `.idea` value is cleared.
+    fn set_idea_maven(&self, key: &str, value: Json) -> IdeResult<Settings> {
+        let root = self.project_root.as_deref().ok_or_else(|| IdeError::invalid("no project is open"))?;
+        let fields = maven_fields(key, &value)?;
+        // Validate the same way a settings file's layer is validated.
+        let mut layer = serde_json::json!({"languages": {"java": {"maven": {}}}});
+        for (field, value) in &fields {
+            if let Some(value) = value {
+                layer["languages"]["java"]["maven"][field] = value.clone();
+            }
+        }
+        try_merge(&mut defaults_json(), layer)
+            .map_err(|e| IdeError::invalid(format!("invalid value for {key}: {e}")))?;
+        idea_maven::set(root, &fields)?;
+        self.scrub_maven(&fields);
+        Ok(self.reload())
+    }
+
+    /// Best-effort removal of the Maven keys a `.idea` write supersedes.
+    fn scrub_maven(&self, fields: &[(String, Option<Json>)]) {
+        let Some(file) = &self.project_file else { return };
+        let Ok(text) = std::fs::read_to_string(file) else { return };
+        let Ok(mut doc) = text.parse::<DocumentMut>() else { return };
+        let before = doc.to_string();
+        for (field, _) in fields {
+            set_in_document(&mut doc, &["languages", "java", "maven", field.as_str()], None, false);
+        }
+        if doc.to_string() != before
+            && let Err(e) = ide_vfs::write_atomic(file, doc.to_string().as_bytes())
+        {
+            tracing::warn!("cannot remove the project's old Maven settings from {}: {e}", file.display());
+        }
     }
 
     /// Re-reads all layers from disk.
@@ -1414,5 +1514,77 @@ mod tests {
         std::fs::write(project.join(".openidea/settings.toml"), "[notifications]\nsystemNotifications = true\n")
             .unwrap();
         assert!(!settings.reload().notifications.system_notifications);
+    }
+
+    #[test]
+    fn maven_settings_are_read_and_written_in_idea_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::create_dir_all(project.join(".idea")).unwrap();
+        std::fs::write(
+            project.join(".openidea/settings.toml"),
+            "[languages.java.maven]\nhome = \"D:/old\"\nlocalRepository = \"D:/old-repo\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            project.join(".idea/workspace.xml"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="MavenImportPreferences">
+    <option name="generalSettings">
+      <MavenGeneralSettings>
+        <option name="customMavenHome" value="D:/idea-maven" />
+        <option name="mavenHomeTypeForPersistence" value="CUSTOM" />
+      </MavenGeneralSettings>
+    </option>
+  </component>
+</project>
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            project.join(".idea/misc.xml"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="MavenProjectsManager">
+    <option name="ignoredFiles">
+      <set>
+        <option value="$PROJECT_DIR$/app/pom.xml" />
+      </set>
+    </option>
+  </component>
+</project>
+"#,
+        )
+        .unwrap();
+
+        let store = SettingsStore::load(tmp.path(), Some(&project));
+        let maven = store.effective().languages.java.maven;
+        // `.idea` wins over `.openidea`, which still supplies what `.idea` lacks.
+        assert_eq!(maven.home, "D:/idea-maven");
+        assert_eq!(maven.local_repository, "D:/old-repo");
+        assert_eq!(maven.unlinked_projects, ["app/pom.xml"]);
+
+        let updated = store.set(SettingsScope::Project, "languages.java.maven.home", json!("D:/new")).unwrap();
+        assert_eq!(updated.languages.java.maven.home, "D:/new");
+        let workspace = std::fs::read_to_string(project.join(".idea/workspace.xml")).unwrap();
+        assert!(workspace.contains("<option name=\"customMavenHome\" value=\"D:/new\" />"));
+        // The superseded `.openidea` value goes; the rest of that file stays.
+        let openidea = std::fs::read_to_string(project.join(".openidea/settings.toml")).unwrap();
+        assert!(!openidea.contains("home ="));
+        assert!(openidea.contains("localRepository = \"D:/old-repo\""));
+
+        // A setting IDEA has no place for goes to the private supplement.
+        store.set(SettingsScope::Project, "languages.java.maven.daemon", json!(true)).unwrap();
+        let private = std::fs::read_to_string(project.join(".idea/openidea-maven.toml")).unwrap();
+        assert!(private.contains("daemon = true"));
+        assert!(store.effective().languages.java.maven.daemon);
+
+        // Clearing a mapped value removes it from `.idea` and from the layer.
+        let cleared = store.set(SettingsScope::Project, "languages.java.maven.home", Json::Null).unwrap();
+        assert_eq!(cleared.languages.java.maven.home, "");
+        let workspace = std::fs::read_to_string(project.join(".idea/workspace.xml")).unwrap();
+        assert!(!workspace.contains("customMavenHome"));
     }
 }

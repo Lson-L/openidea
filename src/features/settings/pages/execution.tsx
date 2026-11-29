@@ -248,6 +248,8 @@ export const EXECUTION_PAGES: PageSpec[] = [
     group: BUILD_GROUP,
     // IntelliJ IDEA: Build Tools › Maven, before Console / Debugger.
     order: 359,
+    projectNote:
+      "Saved in this project's .idea files (misc.xml, workspace.xml; other options in .idea/openidea-maven.toml) and shared with IntelliJ IDEA.",
     keywords: [
       "Delegate IDE build/run actions to Maven",
       "Run tests using",

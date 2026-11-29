@@ -75,6 +75,8 @@ When you edit a POM in the editor, the tool window shows **Build files changed s
 | **Thread count**                            | Passed as `-T` (for example `4` or `2C`)                                                                                                                                 |
 | **Use Maven Daemon (mvnd)**                 | Runs builds, sync and run configurations through `mvnd`; falls back to `mvn` if it is missing or the JDK is older than 17                                                |
 
+With a project open, these are project settings and live in the project's `.idea` files, so IntelliJ IDEA shares them: the home, `settings.xml`, local repository, thread count, snapshot and source-download options and the ignored POMs are read from and written to `misc.xml` and `workspace.xml`. Options IDEA has no place for (JRE, toolchains, active profiles, Maven Daemon, delegated builds, linked projects and who runs tests) are kept in `.idea/openidea-maven.toml`, which IDEA ignores. The **Global** scope writes the IDE's `settings.toml` as usual. OpenIDEA reads the `.idea` files when it opens the project and after settings are applied, so reopen the project after changing them in IDEA. Because `workspace.xml` is IDEA's per-user state file, avoid changing Maven settings in both IDEs at the same time.
+
 ## Gradle
 
 When the project has Gradle build files, a **Gradle** tool window appears on the right. On first open, OpenIDEA reads the task list with Gradle in the background.
